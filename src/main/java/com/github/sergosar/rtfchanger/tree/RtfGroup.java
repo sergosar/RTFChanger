@@ -76,6 +76,11 @@ public final class RtfGroup extends RtfNode {
         children.remove(index);
     }
 
+    /** Индекс узла среди детей или -1. */
+    public int indexOf(RtfNode child) {
+        return children.indexOf(child);
+    }
+
     /** Первое управляющее слово группы, если группа начинается с него. */
     public Optional<RtfControlWord> firstControlWord() {
         if (!children.isEmpty() && children.get(0) instanceof RtfControlWord) {

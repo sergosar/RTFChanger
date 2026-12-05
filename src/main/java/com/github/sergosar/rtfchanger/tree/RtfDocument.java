@@ -4,6 +4,11 @@ import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+
+import com.github.sergosar.rtfchanger.table.RtfTable;
+import com.github.sergosar.rtfchanger.table.TableFinder;
+import com.github.sergosar.rtfchanger.text.TextIndex;
 
 /**
  * RTF-документ: корень дерева плюс кодировка, определённая из заголовка.
@@ -52,6 +57,21 @@ public final class RtfDocument {
 
     public void writeTo(Path path) throws IOException {
         Files.write(path, toBytes());
+    }
+
+    /** Логический текст документа с привязкой к узлам дерева. */
+    public TextIndex textIndex() {
+        return new TextIndex(root, charset);
+    }
+
+    /** Видимый текст документа одной строкой. */
+    public String plainText() {
+        return textIndex().text();
+    }
+
+    /** Таблицы документа в порядке следования. */
+    public List<RtfTable> tables() {
+        return TableFinder.findTables(root, charset);
     }
 
     private static Charset detectCharset(RtfGroup root) {
