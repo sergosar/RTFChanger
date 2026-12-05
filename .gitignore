@@ -51,3 +51,6 @@ nbdist/
 # OS files
 .DS_Store
 Thumbs.db
+
+# jstack/attach artifacts
+.attach_pid*
