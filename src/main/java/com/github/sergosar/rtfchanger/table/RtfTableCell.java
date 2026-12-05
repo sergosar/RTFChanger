@@ -1,7 +1,9 @@
 package com.github.sergosar.rtfchanger.table;
 
 import com.github.sergosar.rtfchanger.text.TextIndex;
+import com.github.sergosar.rtfchanger.tree.RtfGroup;
 import com.github.sergosar.rtfchanger.tree.RtfNode;
+import com.github.sergosar.rtfchanger.tree.RtfText;
 
 import java.nio.charset.Charset;
 import java.util.List;
@@ -45,6 +47,36 @@ public final class RtfTableCell {
             start++;
         }
         return text.substring(start, end);
+    }
+
+    /**
+     * Заменяет текст ячейки, сохраняя форматирование первого текстового
+     * фрагмента. Если ячейка пуста, текст вставляется перед завершающим \cell
+     * и наследует действующее в ячейке форматирование. Внутренние разрывы
+     * параграфов ячейки при замене удаляются.
+     */
+    public void setText(String newText) {
+        TextIndex index = new TextIndex(nodes(), charset);
+        String current = index.text();
+        int cellMark = current.indexOf(TextIndex.CELL_MARK);
+        int textEnd = cellMark >= 0 ? cellMark : current.length();
+        if (textEnd > 0) {
+            index.replace(0, textEnd, newText);
+        } else {
+            insertBeforeCellMark(newText);
+        }
+    }
+
+    private void insertBeforeCellMark(String newText) {
+        for (int i = span.size() - 1; i >= 0; i--) {
+            FlatScanner.FlatNode flat = span.get(i);
+            if (flat.isControlWord("cell")) {
+                RtfGroup parent = flat.parent();
+                parent.insert(parent.indexOf(flat.node()), new RtfText(newText, charset));
+                return;
+            }
+        }
+        throw new IllegalStateException("в ячейке нет завершающего \\cell — вставка текста невозможна");
     }
 
     @Override

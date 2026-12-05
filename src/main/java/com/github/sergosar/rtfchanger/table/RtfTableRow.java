@@ -105,6 +105,28 @@ public final class RtfTableRow {
     }
 
     /**
+     * Удаляет строку из документа. Если строка занимает группу целиком,
+     * удаляется вся группа, иначе — диапазон узлов строки.
+     * После вызова ранее полученные модели таблиц устаревают — выполните поиск заново.
+     */
+    public void remove() {
+        if (!isSelfContained()) {
+            throw new IllegalStateException("строка пересекает границы групп, удаление невозможно");
+        }
+        RtfGroup parent = span.get(0).parent();
+        int from = span.get(0).indexInParent();
+        int to = span.get(span.size() - 1).indexInParent();
+        boolean wholeGroup = from == 0 && to == parent.childCount() - 1 && parent.parent() != null;
+        if (wholeGroup) {
+            parent.remove();
+        } else {
+            for (int i = to; i >= from; i--) {
+                parent.removeChildAt(i);
+            }
+        }
+    }
+
+    /**
      * Перенумеровывает управляющие слова \irow и \irowband строки.
      * Word использует их для отрисовки таблицы; после клонирования строк
      * индексы должны быть последовательными.

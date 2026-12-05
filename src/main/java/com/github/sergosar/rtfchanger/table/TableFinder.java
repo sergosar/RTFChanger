@@ -51,6 +51,7 @@ public final class TableFinder {
             } else if (rowSpan != null) {
                 rowSpan.add(flat);
                 if (flat.isControlWord("cell")) {
+                    cellCurrent.add(flat);
                     cellSpans.add(cellCurrent);
                     cellCurrent = new ArrayList<>();
                 } else {

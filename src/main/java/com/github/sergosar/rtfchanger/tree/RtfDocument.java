@@ -74,6 +74,26 @@ public final class RtfDocument {
         return TableFinder.findTables(root, charset);
     }
 
+    /**
+     * Заменяет все вхождения строки find на replacement в логическом тексте.
+     * Замена наследует форматирование первого фрагмента каждого вхождения.
+     * Возвращает число замен; если совпадений нет, документ не изменяется.
+     */
+    public int replaceText(String find, String replacement) {
+        int count = 0;
+        int from = 0;
+        while (true) {
+            TextIndex index = textIndex();
+            int pos = index.text().indexOf(find, from);
+            if (pos < 0) {
+                return count;
+            }
+            index.replace(pos, pos + find.length(), replacement);
+            from = pos + replacement.length();
+            count++;
+        }
+    }
+
     private static Charset detectCharset(RtfGroup root) {
         return root.descendants()
                 .filter(RtfControlWord.class::isInstance)

@@ -42,6 +42,7 @@ public final class TextIndex {
     private final String text;
     private final RtfNode[] charNode;
     private final int[] charOffset;
+    private final List<? extends RtfNode> scope;
 
     private final StringBuilder textBuilder = new StringBuilder();
     private final List<RtfNode> nodeList = new ArrayList<>();
@@ -50,17 +51,12 @@ public final class TextIndex {
     private int ucValue = 1;
 
     public TextIndex(RtfGroup root, Charset charset) {
-        this.charset = charset;
-        walk(root);
-        this.text = textBuilder.toString();
-        this.charNode = nodeList.toArray(new RtfNode[0]);
-        this.charOffset = offsetList.stream().mapToInt(Integer::intValue).toArray();
-        this.nodeList.clear();
-        this.offsetList.clear();
+        this(List.of(root), charset);
     }
 
     public TextIndex(List<? extends RtfNode> nodes, Charset charset) {
         this.charset = charset;
+        this.scope = List.copyOf(nodes);
         for (RtfNode node : nodes) {
             walk(node);
         }
@@ -69,6 +65,11 @@ public final class TextIndex {
         this.charOffset = offsetList.stream().mapToInt(Integer::intValue).toArray();
         this.nodeList.clear();
         this.offsetList.clear();
+    }
+
+    /** Узлы, по которым строился индекс. */
+    public List<? extends RtfNode> scope() {
+        return scope;
     }
 
     /** Логический текст целиком. */
