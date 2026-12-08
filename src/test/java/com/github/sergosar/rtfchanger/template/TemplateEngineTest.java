@@ -121,6 +121,17 @@ class TemplateEngineTest {
     }
 
     @Test
+    void dotlessScalarFieldsAreFilled() {
+        byte[] tpl = rtf("Реестр на \\\\PayDirList_Repdate\\\\ (лист \\\\Sheet.No\\\\)");
+        RtfTemplate template = RtfTemplate.parse(tpl)
+                .field("PayDirList_Repdate", "11.02.2025")
+                .field("Sheet.No", "3")
+                .fill();
+        assertEquals("Реестр на 11.02.2025 (лист 3)",
+                RtfDocument.parse(template.toBytes()).plainText().trim());
+    }
+
+    @Test
     void resultSetProviderFeedsScan() {
         byte[] tpl = rtf("\\\\Scan(g)\\\\\\par"
                 + "{\\trowd\\cellx1000\\intbl \\\\g.name\\\\ = \\\\g.qty\\\\\\cell\\row}"

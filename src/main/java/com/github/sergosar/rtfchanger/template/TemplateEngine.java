@@ -4,16 +4,21 @@ import com.github.sergosar.rtfchanger.table.RtfTable;
 import com.github.sergosar.rtfchanger.table.RtfTableRow;
 import com.github.sergosar.rtfchanger.text.TextIndex;
 import com.github.sergosar.rtfchanger.text.TextSegment;
+import com.github.sergosar.rtfchanger.tree.RtfControlSymbol;
 import com.github.sergosar.rtfchanger.tree.RtfControlWord;
 import com.github.sergosar.rtfchanger.tree.RtfDocument;
 import com.github.sergosar.rtfchanger.tree.RtfGroup;
+import com.github.sergosar.rtfchanger.tree.RtfHexEscape;
 import com.github.sergosar.rtfchanger.tree.RtfNode;
 import com.github.sergosar.rtfchanger.tree.RtfText;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -36,11 +41,15 @@ import java.util.regex.Pattern;
 final class TemplateEngine {
 
     private static final Pattern SCAN_OPEN =
-            Pattern.compile("\\\\\\s*Scan\\s*\\(([^)]*)\\)\\s*\\\\", Pattern.CASE_INSENSITIVE);
+            Pattern.compile("\\\\\\s*Scan\\s*\\(([^)]*)\\)\\\\", Pattern.CASE_INSENSITIVE);
     private static final Pattern ANY_MARKER =
-            Pattern.compile("\\\\\\s*(End)?\\s*Scan\\s*\\(([^)]*)\\)\\s*\\\\", Pattern.CASE_INSENSITIVE);
+            Pattern.compile("\\\\\\s*(End)?\\s*Scan\\s*\\(([^)]*)\\)\\\\", Pattern.CASE_INSENSITIVE);
     private static final Pattern FIELD =
-            Pattern.compile("\\\\\\s*([A-Za-z_][\\w ]*?)\\s*\\.\\s*([A-Za-z_][\\w]*)\\s*\\\\");
+            Pattern.compile("\\\\\\s*([A-Za-z_][\\w ]*?)\\s*\\.\\s*([A-Za-z_][\\w]*)\\\\");
+
+    /** Скалярные поля: с точкой (набор.поле) или без неё ({@code \\Repdate\\}). */
+    private static final Pattern SCALAR_FIELD =
+            Pattern.compile("\\\\\\s*([A-Za-z_][\\w ]*?(?:\\s*\\.\\s*[A-Za-z_][\\w]*)?)\\\\");
 
     private final RtfDocument document;
     private final RtfDataProvider provider;
@@ -132,24 +141,14 @@ final class TemplateEngine {
                 Range range = topLevelRange(leaves.get(from), leaves.get(to - 1));
                 blockNodes = range.nodes;
                 blockParent = range.parent;
-                // topLevelRange расширяет границы до узлов верхнего уровня и может
-                // захватить группу, в которой лежит фрагмент собственного маркера
-                // блока (маркеры разорваны форматированием) — такие узлы отрезаем:
-                // их маркерные листья удалит removeNodes, копировать их нельзя
-                Set<RtfNode> ownMarkers = new HashSet<>(scanMarkerNodes);
-                ownMarkers.addAll(endMarkerNodes);
-                while (!blockNodes.isEmpty()
-                        && containsAny(blockNodes.get(blockNodes.size() - 1), ownMarkers)) {
-                    blockNodes.remove(blockNodes.size() - 1);
-                }
-                while (!blockNodes.isEmpty() && containsAny(blockNodes.get(0), ownMarkers)) {
-                    blockNodes.remove(0);
-                }
-                if (blockNodes.isEmpty()) {
-                    blockParent = null;
-                }
+                // Диапазон по узлам верхнего уровня может захватить группу,
+                // содержащую фрагменты собственных маркеров (open/end) вперемешку
+                // с содержимым блока — вырезаются точечно из копий, см. removeMarkerFragments.
             }
         }
+        List<TextSegment> markerFrags = new ArrayList<>(
+                markerFragments(index, text, scanStart, scanEnd, blockNodes, leaves));
+        markerFrags.addAll(markerFragments(index, text, endStart, endEnd, blockNodes, leaves));
 
         List<Map<String, Object>> records = provider.rows(dataSet, outerRecords());
 
@@ -160,10 +159,14 @@ final class TemplateEngine {
             blockParent.insert(blockParent.indexOf(blockNodes.get(blockNodes.size() - 1)) + 1, anchor);
             for (Map<String, Object> record : records) {
                 List<RtfNode> copies = new ArrayList<>();
+                IdentityHashMap<RtfNode, RtfNode> copyByOriginal = new IdentityHashMap<>();
                 for (RtfNode node : blockNodes) {
-                    copies.add(node.deepCopy());
+                    RtfNode copy = node.deepCopy();
+                    copies.add(copy);
+                    mapLeaves(node, copy, copyByOriginal);
                 }
                 blockParent.insertAll(blockParent.indexOf(anchor), copies);
+                removeMarkerFragments(copies, copyByOriginal, markerFrags);
                 context.push(new ContextRecord(dataSet, lowerKeys(record)));
                 try {
                     substituteContextFields(copies);
@@ -180,6 +183,88 @@ final class TemplateEngine {
 
         removeNodes(scanMarkerNodes);
         removeNodes(endMarkerNodes);
+    }
+
+    /**
+     * Сегменты листьев внутри блока, покрытые спаном маркера (open или end):
+     * граница блока по узлам верхнего уровня может захватить группу, где фрагмент
+     * маркера соседствует с содержимым. Плюс завершающий {@code \par}, если
+     * маркер занимает абзац целиком и этот {@code \par} попал в блок.
+     */
+    private List<TextSegment> markerFragments(TextIndex index, String text, int start, int end,
+                                              List<RtfNode> blockNodes, List<RtfNode> leaves) {
+        Set<RtfNode> blockLeaves = new HashSet<>();
+        for (RtfNode node : blockNodes) {
+            collectLeaves(node, blockLeaves);
+        }
+        List<TextSegment> fragments = new ArrayList<>();
+        for (TextSegment segment : index.locate(start, end)) {
+            if (blockLeaves.contains(segment.node())) {
+                fragments.add(segment);
+            }
+        }
+        RtfNode parLeaf = ownParagraphParLeaf(index, leaves, start, end);
+        if (parLeaf != null && blockLeaves.contains(parLeaf)) {
+            fragments.add(new TextSegment(parLeaf, 0, 1));
+        }
+        return fragments;
+    }
+
+    /** Параллельный обход оригинала и глубокой копии: соответствие узлов. */
+    private static void mapLeaves(RtfNode original, RtfNode copy,
+                                  IdentityHashMap<RtfNode, RtfNode> map) {
+        map.put(original, copy);
+        if (original instanceof RtfGroup && copy instanceof RtfGroup) {
+            List<RtfNode> origChildren = ((RtfGroup) original).children();
+            List<RtfNode> copyChildren = ((RtfGroup) copy).children();
+            if (origChildren.size() == copyChildren.size()) {
+                for (int i = 0; i < origChildren.size(); i++) {
+                    mapLeaves(origChildren.get(i), copyChildren.get(i), map);
+                }
+            }
+        }
+    }
+
+    /**
+     * Удаляет из копий блока фрагменты собственных маркеров: текстовые узлы
+     * очищаются по покрытым диапазонам (при пустом остатке удаляются целиком),
+     * остальные листья (управляющие символы, {@code \par}) удаляются как есть.
+     * Смещения сегментов совпадают в оригинале и глубокой копии.
+     */
+    private void removeMarkerFragments(List<RtfNode> copies,
+                                       IdentityHashMap<RtfNode, RtfNode> copyByOriginal,
+                                       List<TextSegment> fragments) {
+        Map<RtfNode, List<TextSegment>> byNode = new IdentityHashMap<>();
+        for (TextSegment fragment : fragments) {
+            byNode.computeIfAbsent(fragment.node(), k -> new ArrayList<>()).add(fragment);
+        }
+        List<RtfNode> toRemove = new ArrayList<>();
+        for (Map.Entry<RtfNode, List<TextSegment>> entry : byNode.entrySet()) {
+            RtfNode copy = copyByOriginal.get(entry.getKey());
+            if (copy == null) {
+                continue;
+            }
+            List<TextSegment> segments = entry.getValue();
+            if (!(copy instanceof RtfText)) {
+                toRemove.add(copy);
+                continue;
+            }
+            RtfText textNode = (RtfText) copy;
+            String decoded = textNode.decode(document.charset());
+            segments.sort(Comparator.comparingInt(TextSegment::offset));
+            for (int i = segments.size() - 1; i >= 0; i--) {
+                TextSegment segment = segments.get(i);
+                decoded = decoded.substring(0, segment.offset())
+                        + decoded.substring(segment.offset() + segment.length());
+            }
+            boolean blank = decoded.chars().allMatch(c -> c == '\r' || c == '\n');
+            if (decoded.isEmpty() || blank) {
+                toRemove.add(copy);
+            } else {
+                textNode.setText(decoded, document.charset());
+            }
+        }
+        removeNodes(toRemove);
     }
 
     /** Листовой узел, порождающий символ логического текста на позиции pos, или null. */
@@ -203,7 +288,7 @@ final class TemplateEngine {
         return leaves;
     }
 
-    private static void collectLeaves(RtfNode node, List<RtfNode> out) {
+    private static void collectLeaves(RtfNode node, Collection<RtfNode> out) {
         if (node instanceof RtfGroup) {
             RtfGroup group = (RtfGroup) node;
             if (group.isDestination()) {
@@ -217,38 +302,43 @@ final class TemplateEngine {
         }
     }
 
+
+    /**
+     * Завершающий {@code \par} абзаца маркера: удаляется вместе с маркером,
+     * если между маркером и {@code \par} нет видимого текста. Шаблоны
+     * составлены так, что команды {@code \par} после Scan/EndScan всегда
+     * удаляются вместе с маркером.
+     */
+    private RtfNode ownParagraphParLeaf(TextIndex index, List<RtfNode> leaves,
+                                        int markerStart, int markerEnd) {
+        String text = index.text();
+        int parPos = text.indexOf(TextIndex.PAR_MARK, markerEnd);
+        if (parPos < 0) {
+            return null;
+        }
+        boolean blankAfterMarker = text.substring(markerEnd, parPos).chars()
+                .allMatch(c -> c == TextIndex.CELL_MARK || Character.isWhitespace(c));
+        if (!blankAfterMarker) {
+            return null;
+        }
+        return leafAt(index, leaves, parPos);
+    }
+
     /**
      * Узлы абзаца маркера: фрагменты текста маркера плюс завершающий \par,
-     * если между маркером и концом абзаца нет видимого текста.
+     * если маркер занимает абзац целиком.
      */
     private List<RtfNode> paragraphNodes(TextIndex index, int markerStart, int markerEnd) {
         Set<RtfNode> nodes = new LinkedHashSet<>();
         for (TextSegment segment : index.locate(markerStart, markerEnd)) {
             nodes.add(segment.node());
         }
-        String text = index.text();
-        int parPos = text.indexOf(TextIndex.PAR_MARK, markerEnd);
-        if (parPos >= 0 && text.substring(markerEnd, parPos).isBlank()) {
-            for (TextSegment segment : index.locate(parPos, parPos + 1)) {
-                nodes.add(segment.node());
-            }
+        List<RtfNode> leaves = collectLeaves(index);
+        RtfNode parLeaf = ownParagraphParLeaf(index, leaves, markerStart, markerEnd);
+        if (parLeaf != null) {
+            nodes.add(parLeaf);
         }
         return new ArrayList<>(nodes);
-    }
-
-    /** Содержит ли узел (сам или среди потомков) хотя бы один из заданных узлов. */
-    private static boolean containsAny(RtfNode node, Set<RtfNode> targets) {
-        if (targets.contains(node)) {
-            return true;
-        }
-        if (node instanceof RtfGroup) {
-            for (RtfNode child : ((RtfGroup) node).children()) {
-                if (containsAny(child, targets)) {
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 
     private void removeNodes(List<RtfNode> nodes) {
@@ -320,20 +410,23 @@ final class TemplateEngine {
     // ---------- Подстановка полей ----------
 
     private void substituteContextFields(List<? extends RtfNode> scope) {
-        applyFields(new TextIndex(scope, document.charset()), this::lookupInContext);
+        applyFields(new TextIndex(scope, document.charset()), FIELD, this::lookupInContext);
     }
 
     private void substituteScalars() {
-        applyFields(new TextIndex(document.root(), document.charset()), this::lookupScalar);
+        applyFields(new TextIndex(document.root(), document.charset()), SCALAR_FIELD, this::lookupScalar);
     }
 
-    private void applyFields(TextIndex index, java.util.function.Function<String, String> resolver) {
+    private void applyFields(TextIndex index, Pattern pattern, java.util.function.Function<String, String> resolver) {
         String text = index.text();
-        Matcher matcher = FIELD.matcher(text);
+        Matcher matcher = pattern.matcher(text);
         List<int[]> spans = new ArrayList<>();
         List<String> values = new ArrayList<>();
         while (matcher.find()) {
-            String key = normalize(matcher.group(1)) + "." + normalize(matcher.group(2));
+            String raw = matcher.groupCount() >= 2 && matcher.group(2) != null
+                    ? matcher.group(1) + "." + matcher.group(2)
+                    : matcher.group(1);
+            String key = normalize(raw);
             String value = resolver.apply(key);
             if (value != null) {
                 spans.add(new int[]{matcher.start(), matcher.end()});
@@ -425,7 +518,7 @@ final class TemplateEngine {
     // ---------- Утилиты ----------
 
     private static String normalize(String name) {
-        return name.replace(" ", "").toLowerCase(Locale.ROOT);
+        return name.replaceAll("\\s+", "").toLowerCase(Locale.ROOT);
     }
 
     private static String stringify(Object value) {
